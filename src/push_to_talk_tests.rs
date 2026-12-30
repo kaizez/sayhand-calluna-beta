@@ -1404,3 +1404,51 @@ async fn with_a_key_nothing_changes_when_tasks_decide_who_listens() {
 
 #[path = "own_service_tests.rs"]
 mod own_service_tests;
+
+/// Held keys, a recording in place of the microphone, and `hears` in place of the recognizer of Windows.
+async fn said_locally(name: &str, hears: fn(&[i16], u32) -> Result<String, String>) -> Rig {
+    let c = crate::config::Config::delivered();
+    let to = c.transcriber_of(crate::config::Ear::Windows).unwrap();
+    let mut r = held(name, Some(Transcriber::new(to, Key::none()).unwrap().heard_by(hears)));
+    let file = r.dir.join("speech.wav");
+    std::fs::write(&file, crate::transcriber::wav(&service::speech(1.0), crate::audio::RATE)).unwrap();
+    r.a.opts.source = Source::Wav(file);
+    r.a.on_guard(GuardEv::Talk(true));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    r.a.on_guard(GuardEv::Talk(false));
+    let t0 = Instant::now();
+    while r.a.listening() {
+        assert!(t0.elapsed() < Duration::from_secs(8));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        while let Ok(e) = r._ev.try_recv() {
+            r.a.on(e);
+        }
+    }
+    r
+}
+
+#[tokio::test]
+async fn what_this_pc_hears_goes_the_same_way_as_any_other_words() {
+    let r = said_locally("local", |sound, rate| {
+        assert!(rate == 16000 && !sound.is_empty(), "{rate} {}", sound.len());
+        Ok("打开记事本。".into())
+    })
+    .await;
+    assert_eq!((r.a.task.heard.as_str(), r.whys()), ("打开记事本。", vec!["speech"]));
+}
+
+#[tokio::test]
+async fn without_a_recognizer_nothing_is_heard_and_nobody_else_is_asked() {
+    let r = said_locally("local-none", |_, _| Err(format!("{} - no speech recognizer", crate::local_speech::UNAVAILABLE))).await;
+    assert!(r.a.task.heard.is_empty() && r.whys().is_empty());
+    assert!(r.a.unwritten.is_some(), "the recording is kept for another try");
+}
+
+/// The reason must not be taken for trouble with a service or the network.
+#[test]
+fn why_this_pc_cannot_hear_is_told_as_it_is() {
+    let why = crate::local_speech::UNAVAILABLE;
+    for e in [format!("{why} - SetRecoState 0x8004503A"), format!("{why} - 识别没有结束 / recognition did not finish")] {
+        assert_eq!(crate::trouble::Trouble::of(&e, Api::Custom), None, "{e}");
+    }
+}

@@ -30,6 +30,10 @@ const GRAIN: usize = RATE as usize / 50;
 const WORDS: usize = 5;
 const PATIENCE: Duration = Duration::from_secs(40);
 const AGAIN: Duration = Duration::from_millis(600);
+/// The samples a second that the recognizer of Windows is given.
+const LOCAL_RATE: u32 = 16000;
+/// Takes a recording with so many samples a second and gives back its words, or why there are none.
+type Hears = fn(&[i16], u32) -> Result<String, String>;
 
 /// Quieter than this is always quiet, whatever the room is like.
 const QUIET: f32 = 0.015;
@@ -142,15 +146,23 @@ pub struct Transcriber {
     own: Option<Heard>,
     along: OnceLock<Along>,
     failures: AtomicU32,
+    /// Who does it when it is done on this PC.
+    hears: Hears,
 }
 
 impl Transcriber {
     pub fn new(to: Transcribe, key: Key) -> Result<Self> {
-        Ok(Self { http: crate::vision::client()?, key, to, own: None, along: OnceLock::new(), failures: AtomicU32::new(0) })
+        Ok(Self { http: crate::vision::client()?, key, to, own: None, along: OnceLock::new(), failures: AtomicU32::new(0), hears: crate::local_speech::recognize })
     }
 
     pub fn by(self, own: Option<Heard>) -> Self {
         Self { own, ..self }
+    }
+
+    /// Another one in the place of Windows.
+    #[cfg(test)]
+    pub fn heard_by(self, hears: Hears) -> Self {
+        Self { hears, ..self }
     }
 
     /// The line on which the words come while they are being said, if there is one.
@@ -170,6 +182,9 @@ impl Transcriber {
 
     /// Who does it.
     pub fn name(&self) -> String {
+        if self.to.local {
+            return "Windows 本机识别".into();
+        }
         format!("{} {}", self.to.api.name(), self.to.model)
     }
 
@@ -188,6 +203,9 @@ impl Transcriber {
 
     /// Open the connection ahead of the first recording.
     pub async fn warm(&self) {
+        if self.to.local {
+            return;
+        }
         let there = match &self.own {
             Some(h) => h.address.strip_prefix("ws").map_or_else(|| h.address.clone(), |rest| format!("http{rest}")),
             None => at(&self.to.url, "models"),
@@ -234,6 +252,11 @@ impl Transcriber {
     }
 
     async fn one(&self, sound: &[i16], ledger: &Ledger) -> Result<String> {
+        // nothing below this is reached: the sound never leaves this PC, whether the recognizer can be used or not
+        if self.to.local {
+            let (sound, hears) = (crate::audio::at_rate(sound, LOCAL_RATE), self.hears);
+            return tokio::task::spawn_blocking(move || hears(&sound, LOCAL_RATE)).await?.map_err(anyhow::Error::msg);
+        }
         if self.own.as_ref().is_some_and(|h| h.open(&self.to.model).is_some())
             && let Some(line) = self.line(ledger)
         {
@@ -338,7 +361,7 @@ pub mod tests {
     }
 
     pub fn to(api: Api, url: &str) -> Transcribe {
-        Transcribe { api, model: "m1".into(), url: url.into(), key_env: String::new(), languages: vec!["zh".into(), "en".into()], keywords: vec!["记事本".into()], usd_per_hour: 3.6, streaming_model: String::new(), streaming_delay: "low".into(), streaming_usd_per_hour: 3.6 }
+        Transcribe { api, local: false, model: "m1".into(), url: url.into(), key_env: String::new(), languages: vec!["zh".into(), "en".into()], keywords: vec!["记事本".into()], usd_per_hour: 3.6, streaming_model: String::new(), streaming_delay: "low".into(), streaming_usd_per_hour: 3.6 }
     }
 
     struct Desk {

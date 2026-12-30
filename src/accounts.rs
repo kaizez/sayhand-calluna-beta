@@ -2,6 +2,7 @@
 //! Everything else is in the settings file. Keys are kept apart from it, see `key::Safe`, and so is what is known about the user, see `memory`.
 use crate::config::{Api, AuthMode, CUSTOM, CUSTOM_EAR, Config, DEEPSEEK, Ear, FAST, Lang, OPENAI, Pace, Provider, STANDARD, Speed, with_line, without};
 use crate::fast::{self, Why, is_fast};
+use crate::local_speech;
 use crate::key::{Key, Safe};
 use crate::memory::{self, Memory};
 use crate::prompts::{Home, read_text, write_text};
@@ -59,11 +60,13 @@ pub enum Who {
     Api,
     /// One of the services of the user's own, see `services`.
     Custom,
+    /// Windows itself. No account: it only hears, and only when the user has chosen it.
+    Windows,
 }
 
 impl Who {
     pub fn named(s: &str) -> Option<Self> {
-        [Self::DeepSeek, Self::Plan, Self::Api, Self::Custom].into_iter().find(|w| w.name() == s)
+        [Self::DeepSeek, Self::Plan, Self::Api, Self::Custom, Self::Windows].into_iter().find(|w| w.name() == s)
     }
 
     pub fn name(self) -> &'static str {
@@ -72,6 +75,7 @@ impl Who {
             Self::Plan => "plan",
             Self::Api => "api",
             Self::Custom => CUSTOM,
+            Self::Windows => crate::config::WINDOWS,
         }
     }
 
@@ -81,6 +85,8 @@ impl Who {
             Self::DeepSeek => DEEPSEEK,
             Self::Plan | Self::Api => OPENAI,
             Self::Custom => CUSTOM,
+            // it works for nobody and has no key: whoever asks for one is turned away before
+            Self::Windows => "",
         }
     }
 
@@ -90,6 +96,7 @@ impl Who {
             Self::Plan => None,
             Self::Api => Some(Ear::OpenAi),
             Self::Custom => Some(Ear::Custom),
+            Self::Windows => Some(Ear::Windows),
         }
     }
 
@@ -98,6 +105,7 @@ impl Who {
             Ear::OpenAi => Self::Api,
             Ear::DeepSeek => Self::DeepSeek,
             Ear::Custom => Self::Custom,
+            Ear::Windows => Self::Windows,
         }
     }
 }
@@ -130,6 +138,8 @@ impl Has {
     fn has(&self, side: Side, who: Who) -> bool {
         let ear = |e: Ear| self.ears[e as usize];
         match who {
+            // there is nothing to connect; if it cannot be used, that is said when it is, and nobody takes its place
+            Who::Windows => side == Side::Hear,
             _ if side == Side::Hear => who.ear().is_some_and(ear),
             Who::DeepSeek => self.deepseek,
             Who::Plan => self.plan,
@@ -230,6 +240,10 @@ fn put_on(side: Side, who: Option<Who>, id: &str) -> Lines {
         (Side::Work, None) => vec![],
         (Side::Hear, w) => hear_with(w),
     });
+    if side == Side::Hear && who == Some(Who::Windows) {
+        // written down where it can be seen: with this one a key is held
+        l.push(("hear".into(), "always", "false".into()));
+    }
     l
 }
 
@@ -282,8 +296,10 @@ fn ended(cfg: &Config, who: Who, id: &str, before: Has, now: Has) -> Lines {
 fn chosen(id: &str, value: &str, cfg: &Config) -> Option<Lines> {
     let line = |section: &str, key: &'static str, value: &str| vec![(section.to_string(), key, text(value))];
     Some(match (id, value) {
-        ("work", _) => use_it(Who::named(value)?),
+        ("work", _) => use_it(Who::named(value).filter(|w| *w != Who::Windows)?),
+        ("hear", "windows") => put_on(Side::Hear, Some(Who::Windows), ""),
         ("hear", _) => hear_with(Some(Who::named(value).filter(|w| w.ear().is_some())?)),
+        ("mode", "open") if cfg.ear == Some(Ear::Windows) => return None,
         ("speed", "fast" | "normal") => line(&format!("provider.{}", gpt(cfg)), "tier", if value == "fast" { FAST } else { STANDARD }),
         // the others are asked in another way
         (SPEED_DEEPSEEK, "fast" | "normal") => line(&format!("provider.{}", used_as(cfg, Api::DeepSeek)), "speed", value),
@@ -416,6 +432,8 @@ impl Accounts {
         json!({
             "work": if has.has(Side::Work, hand) { hand.name() } else { "" },
             "hear": hears.map_or("", Who::name),
+            // only asked when it is chosen: it takes a moment
+            "localWhy": if hears == Some(Who::Windows) { local_speech::check().err().unwrap_or_default() } else { String::new() },
             "services": cfg.services().iter().map(service).collect::<Vec<_>>(),
             "service": {"work": own(Side::Work, hand == Who::Custom), "hear": own(Side::Hear, hears == Some(Who::Custom))},
             "acc": {"plan": chatgpt::mail().map(|m| json!({"mail": m})), "api": key(OPENAI), "deepseek": key(DEEPSEEK)},
@@ -491,6 +509,9 @@ impl Accounts {
 
     /// Try the key, keep it, and use it on this side. The error is for the page.
     pub async fn connect(&self, side: Side, who: Who, key: &str) -> Result<(), String> {
+        if who == Who::Windows {
+            return Err(t("本机识别不需要 API Key", "Local speech takes no API key").into());
+        }
         let p = self.config().named(who.provider())?;
         let sane = Key::from(&p.key_env, key).map_err(|_| t(BAD_KEY.0, BAD_KEY.1))?;
         try_key(&p, &sane).await?;
@@ -603,6 +624,7 @@ impl Accounts {
         match who {
             Who::Plan => chatgpt::logout().await?,
             Who::Custom => return Err(anyhow!("which one?")),
+            Who::Windows => return Err(anyhow!("there is no account")),
             _ => {
                 let p = cfg.named(who.provider()).map_err(|e| anyhow!(e))?;
                 Safe::usual().context(NO_HOME)?.cut(&p.key_env, &cfg.env_file)?;
@@ -983,5 +1005,25 @@ mod tests {
         assert_eq!(judged(StatusCode::UNAUTHORIZED, "").unwrap_err(), "API Key 无效");
         assert_eq!(judged(StatusCode::FORBIDDEN, "unsupported_country_region_territory").unwrap_err(), "当前地区不可用");
         assert_eq!(judged(StatusCode::BAD_GATEWAY, "").unwrap_err(), "无法连接");
+    }
+
+    #[test]
+    fn local_speech_is_pressed_like_any_other_and_nobody_takes_its_place() {
+        let new = Config::delivered();
+        let c = after([chosen("mode", "open", &new).unwrap(), chosen("hear", "windows", &new).unwrap()].concat());
+        assert_eq!((c.ear, c.always(), c.ear_is_chosen()), (Some(Ear::Windows), false, true));
+        // without any account, and with all of them
+        for has in [Has::default(), keys(true, [true; 3], true)] {
+            assert_eq!(ear(&c, has), Some(Who::Windows));
+        }
+        // nobody gets it without asking, also not when the one who heard is gone
+        assert_eq!(ear(&new, Has::default()), None);
+        assert_eq!(Has::default().next(Side::Hear), None);
+        // it works for nobody, and there is no listening all the time
+        assert!(chosen("work", "windows", &new).is_none());
+        assert!(chosen("mode", "open", &c).is_none() && chosen("mode", "key", &c).is_some());
+        // another model leaves it where it is
+        let kept = stays(&c, Has::default());
+        assert!(kept.contains(&("hear".into(), "by", text("windows"))), "{kept:?}");
     }
 }

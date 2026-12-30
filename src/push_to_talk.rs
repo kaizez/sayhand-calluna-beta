@@ -5,6 +5,7 @@
 use super::*;
 use crate::transcriber::{self, Transcriber};
 use crate::console_input::Typed;
+use crate::local_speech;
 use std::sync::atomic::AtomicBool;
 
 /// How the user's words get here.
@@ -570,6 +571,8 @@ impl Agent {
                     say!("！{why}");
                     match self.what_is_wrong(&why) {
                         Some(x) => self.trouble(x),
+                        // why it cannot be used on this PC is what there is to say
+                        None if why.contains(local_speech::UNAVAILABLE) => ui::note(why.lines().next().unwrap_or(&why)),
                         // the first sentence says it, the others are for the terminal
                         None => ui::note(why.split(['，', '：', '\n', '.', ':']).next().unwrap_or(&why)),
                     }

@@ -47,6 +47,7 @@ The action model looks at screenshots and sends mouse and keyboard input; the sp
 | DeepSeek API | ✓ | ✓ | Much cheaper, for short, clear jobs. Weaker than GPT at long tasks and small targets |
 | ChatGPT plan | ✓ | ✗ | Plus or Pro. Speech needs an API besides; without one you can only type |
 | Custom API | ✓ | ✓ | Also for relays. The action model must accept images and support tool calls |
+| Windows local speech | ✗ | ✓ | No key, offline, hold to talk only. Needs Windows speech recognition installed for your language; usually less accurate than the online models |
 
 Custom API:
 
@@ -136,7 +137,7 @@ This project has no server and collects no data. Data goes from your PC directly
 - **Every step:** a screenshot of one display, the text of the conversation and your custom instructions. Requests to OpenAI are sent with `store: false`; the provider's own retention rules still apply.
 - **Custom API:** all of this goes to the address you entered. A key entered in the window is sent only to the address it was entered with.
 - **After a task:** some more text is sent in the background to write the history and custom instructions described below, but no screenshots. Custom instructions are looked for only in what you said. For the history, it sends what you said, the steps that were taken, and what the assistant answered and noted, which may contain text from the screen; of what it typed for you, only the length.
-- **Holding a key to talk:** only the sound while you hold it.
+- **Holding a key to talk:** only the sound while you hold it. With Windows local speech the sound stays on your PC; the recognized text goes to the action model.
 - **Just talk, with GPT listening:** the sound of the microphone for as long as the session is open; with `watch = true`, the screen as well.
 - **Just talk, with any other speech model:** any sound your PC takes for a voice, whoever is speaking, is sent for transcription. What happens next depends on the action model:
   - **DeepSeek:** the last seven lines are used as text to decide whether the assistant was meant. At the response speed "Fast", the first sentence after a quiet minute is sent together with a screenshot before that is decided; "Normal" or `ahead = false` prevents this.

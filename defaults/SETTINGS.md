@@ -104,7 +104,7 @@ DeepSeek only:
 
 Who writes down what the user says. It has nothing to do with who does the work: a ChatGPT plan can work while DeepSeek listens.
 
-- `by`: `"openai"`, `"deepseek"`, `"custom"`, or `"none"` for typing only. Each needs a key; a ChatGPT plan does not include speech. Without this line it is the maker of the model, or whoever there is a key for.
+- `by`: `"openai"`, `"deepseek"`, `"custom"`, `"windows"`, or `"none"` for typing only. `"windows"` is the speech recognition built into Windows (SAPI): no key, offline, hold to talk only (`always = false`), in the Windows speech language, which must have speech recognition installed. It is never chosen unless named, and if it cannot be used nothing else takes its place. The others each need a key; a ChatGPT plan does not include speech. Without this line it is the maker of the model, or whoever there is a key for.
 - `always` (false): false: the microphone is open only while a key is held. true: just talk. With `openai` a speech model listens all the time, USD 0.05 per minute; with the others nothing is sent while nobody speaks.
 
 ### Your own services

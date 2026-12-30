@@ -34,6 +34,7 @@ mod ledger;
 mod laps;
 mod level_meter;
 mod listener;
+mod local_speech;
 mod live_rtc;
 mod log;
 mod memory;
@@ -301,6 +302,13 @@ async fn hearing(cfg: &config::Config, http: &reqwest::Client) -> Result<Hearing
         println!("没有选择由谁听写，仅支持文字输入");
         return Ok(Hearing::Held(None));
     };
+    if to.local {
+        // if it cannot be used nobody else is asked instead: the user is told why, now and at every try
+        if let Err(why) = local_speech::check() {
+            println!("{why}");
+        }
+        return Ok(Hearing::Held(Some(Arc::new(transcriber::Transcriber::new(to, key::Key::none())?))));
+    }
     if to.api == config::Api::Custom {
         let key = cfg.key(&to.key_env).unwrap_or_else(|_| key::Key::none());
         let own = own_ears(&to, &key, http).await?;
@@ -330,6 +338,10 @@ fn check(cfg: &config::Config) -> Result<()> {
     }
     match (cfg.duplex(), cfg.transcriber()) {
         (Some(l), _) => println!("语音：{}（{}），{}，{}", l.model, if l.watch { "音频和屏幕" } else { "仅音频" }, l.url, key(&l.key_env)),
+        (None, Ok(Some(t))) if t.local => {
+            let ready = local_speech::check().err().unwrap_or_else(|| "可用".into());
+            println!("语音：按住 {}，Windows 本机识别（不联网），{ready}", keys::pretty(&cfg.hotkeys.talk))
+        }
         (None, Ok(Some(t))) => {
             let how = if cfg.hears_all() { "持续聆听".into() } else { format!("按住 {}", keys::pretty(&cfg.hotkeys.talk)) };
             println!("语音：{how}，{} {}，{}，{}", t.api.name(), t.model, t.url, key(&t.key_env))

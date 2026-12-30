@@ -141,11 +141,16 @@ pub enum Ear {
     OpenAi,
     DeepSeek,
     Custom,
+    /// Windows itself, on this PC: see `local_speech`. Never taken unless it is named.
+    Windows,
 }
+
+/// The name of `Ear::Windows` in the settings.
+pub const WINDOWS: &str = "windows";
 
 impl Ear {
     pub fn named(name: &str) -> Option<Self> {
-        [Self::OpenAi, Self::DeepSeek, Self::Custom].into_iter().find(|e| e.name().eq_ignore_ascii_case(name.trim()))
+        [Self::OpenAi, Self::DeepSeek, Self::Custom, Self::Windows].into_iter().find(|e| e.name().eq_ignore_ascii_case(name.trim()))
     }
 
     pub fn name(self) -> &'static str {
@@ -153,11 +158,12 @@ impl Ear {
             Self::OpenAi => OPENAI,
             Self::DeepSeek => DEEPSEEK,
             Self::Custom => CUSTOM,
+            Self::Windows => WINDOWS,
         }
     }
 
     fn all() -> String {
-        [OPENAI, DEEPSEEK, CUSTOM].join("、")
+        [OPENAI, DEEPSEEK, CUSTOM, WINDOWS].join("、")
     }
 }
 
@@ -367,6 +373,8 @@ lines!(TranscribeLines { model: String, streaming_model: String, streaming_delay
 #[derive(Clone, Debug)]
 pub struct Transcribe {
     pub api: Api,
+    /// Written down on this PC: there is no address, no key and no price, and `api` says nothing.
+    pub local: bool,
     pub model: String,
     pub url: String,
     pub key_env: String,
@@ -554,7 +562,10 @@ impl Config {
             None if !p.live.is_empty() => Some(Ear::named(&p.live).unwrap_or(Ear::OpenAi)),
             None => Some(Ear::named(&p.transcribe).ok_or_else(|| format!("[provider.{}] transcribe = \"{}\" 不支持，可用：{}", p.name, p.transcribe, Ear::all()))?),
         };
-        if self.hear.always == Some(false) {
+        if ear == Some(Ear::Windows) && self.hear.always == Some(true) {
+            return Err(format!("[hear] by = \"{WINDOWS}\" 只支持按住说话，请将 always 设为 false / Windows local speech is hold-to-talk only: set always = false"));
+        }
+        if self.hear.always == Some(false) || ear == Some(Ear::Windows) {
             self.provider.live.clear();
         }
         let always = self.hear.always.unwrap_or(!self.provider.live.is_empty());
@@ -568,6 +579,8 @@ impl Config {
         self.ear = ear;
         let p = &mut self.provider;
         p.live = match ear {
+            // only while a key is held
+            Some(Ear::Windows) => String::new(),
             Some(Ear::OpenAi) if always && (p.live.is_empty() || Ear::named(&p.live).is_some()) => self.live.model.clone(),
             Some(Ear::OpenAi) if always => std::mem::take(&mut p.live),
             Some(e) if always => e.name().into(),
@@ -712,6 +725,11 @@ impl Config {
 
     /// The address and the key are those of the provider from the same maker, unless others are written down.
     pub fn transcriber_of(&self, ear: Ear) -> Result<Transcribe, String> {
+        if ear == Ear::Windows {
+            // nothing of it can be set, and nothing is taken from any provider
+            let none = String::new;
+            return Ok(Transcribe { api: Api::Custom, local: true, model: "sapi".into(), url: none(), key_env: none(), languages: vec![], keywords: vec![], usd_per_hour: 0.0, streaming_model: none(), streaming_delay: none(), streaming_usd_per_hour: 0.0 });
+        }
         let mut l = self.transcribe.iter().find(|(n, _)| Ear::named(n) == Some(ear)).map(|(_, l)| l.clone()).unwrap_or_default();
         if let Some(s) = self.service("transcribe.custom", l.service.as_deref().filter(|_| ear == Ear::Custom))? {
             (l.url, l.model, l.key_env) = (Some(s.url), Some(s.speech_model), Some(s.key_env));
@@ -720,6 +738,7 @@ impl Config {
             Ear::OpenAi => Api::OpenAi,
             Ear::DeepSeek => Api::DeepSeek,
             Ear::Custom => Api::Custom,
+            Ear::Windows => unreachable!("returned above"),
         };
         let home = match ear {
             Ear::Custom => Provider::of(api),
@@ -730,9 +749,11 @@ impl Config {
             Ear::OpenAi => ("gpt-transcribe", 0.27, "gpt-live-transcribe"),
             Ear::DeepSeek => ("asr", 0.058, ""),
             Ear::Custom => ("", 0.0, ""),
+            Ear::Windows => unreachable!("returned above"),
         };
         Ok(Transcribe {
             api,
+            local: false,
             model: l.model.unwrap_or(model.into()),
             url: l.url.unwrap_or(home.url),
             key_env: l.key_env.unwrap_or(home.key_env),
@@ -752,7 +773,9 @@ impl Config {
         if let Some(n) = self.transcribe.keys().find(|n| Ear::named(n).is_none()) {
             return Err(format!("[transcribe.{n}] 不支持，可用：{}", Ear::all()));
         }
-        for (place, url) in [(section.as_str(), &b.url), ("[live]", live.as_ref().map_or(&b.url, |l| &l.url)), ("[transcribe]", transcriber.as_ref().map_or(&b.url, |t| &t.url))] {
+        // the one on this PC has no address and no key
+        let far = transcriber.as_ref().filter(|t| !t.local);
+        for (place, url) in [(section.as_str(), &b.url), ("[live]", live.as_ref().map_or(&b.url, |l| &l.url)), ("[transcribe]", far.map_or(&b.url, |t| &t.url))] {
             // speech may go over a line that stays open
             let line = place == "[transcribe]" && self.ear == Some(Ear::Custom) && url.starts_with("wss://");
             if !(line || url.starts_with("https://") || url.starts_with("http://")) {
@@ -777,7 +800,7 @@ impl Config {
                 return Err(format!("[service.{}] 和 [service.{}] 地址不同，不能共用 {}", o.id, s.id, s.key_env));
             }
         }
-        for (place, key) in [(section.as_str(), &b.key_env), ("[live]", live.as_ref().map_or(&b.key_env, |l| &l.key_env)), ("[transcribe]", transcriber.as_ref().map_or(&b.key_env, |t| &t.key_env))] {
+        for (place, key) in [(section.as_str(), &b.key_env), ("[live]", live.as_ref().map_or(&b.key_env, |l| &l.key_env)), ("[transcribe]", far.map_or(&b.key_env, |t| &t.key_env))] {
             if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || key.starts_with("sk") {
                 return Err(format!("{place} key_env 应为环境变量名，例如 \"{}\"，不能是 key 本身", Provider::of(b.api).key_env));
             }
@@ -1359,5 +1382,24 @@ mod tests {
         assert_eq!(own["provider.openai.note"], "changed");
         let own = own_lines("[service.secret_example]\nurl = \"https://secret.example\"\n[provider.custom]\nservice = \"secret_example\"\n");
         assert_eq!(serde_json::Value::from(own), serde_json::json!({"service": "changed", "provider.custom.service": "changed"}));
+    }
+
+    #[test]
+    fn local_speech_is_taken_only_when_it_is_named() {
+        // neither as delivered nor with a plan, which does not hear, does anybody end up with it unasked
+        for text in ["", "[provider.openai]\nauth = \"chatgpt\""] {
+            assert_ne!(read(text).unwrap().ear, Some(Ear::Windows), "{text}");
+        }
+        for text in ["[hear]\nby = \"windows\"", "[hear]\nby = \"Windows\"\nalways = false", "[provider.openai]\nauth = \"chatgpt\"\n[hear]\nby = \"windows\""] {
+            let c = read(text).unwrap();
+            assert_eq!((c.ear, c.always(), c.hears_all(), c.duplex().is_some()), (Some(Ear::Windows), false, false, false), "{text}");
+            let t = c.transcriber().unwrap().unwrap();
+            assert!(t.local && t.url.is_empty() && t.key_env.is_empty() && t.streaming_model.is_empty() && t.usd_per_hour == 0.0, "{t:?}");
+        }
+        // a listening model that is left from an earlier version does not keep the microphone open
+        let c = read("[provider.openai]\nlive = \"gpt-live-1.2\"\n[hear]\nby = \"windows\"").unwrap();
+        assert!(!c.always() && c.duplex().is_none());
+        let e = read("[hear]\nby = \"windows\"\nalways = true").unwrap_err().to_string();
+        assert!(e.contains("always = false"), "{e}");
     }
 }
